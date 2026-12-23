@@ -1,7 +1,7 @@
 import { Buffer } from "buffer";
 
 /** Text of UTF-8 bytes without Buffer, whose toString() gives "" on Windows (Herdr 0.1.21). */
-export function utf8(bytes) {
+function utf8(bytes) {
   let s = "";
   for (let i = 0; i < bytes.length; i += 8192) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
   return decodeURIComponent(escape(s));

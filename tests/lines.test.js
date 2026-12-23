@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { Lines, utf8 } from "../mods/omp-native/lines.js";
+import { Lines } from "../mods/omp-native/lines.js";
 
 const enc = (s) => new TextEncoder().encode(s);
 
@@ -21,7 +21,14 @@ test("a line of many reads is joined once", () => {
   expect(line.length).toBe(500001);
 });
 
-test("the decoder used where Buffer has no text keeps characters cut by its steps", () => {
-  const s = `${"x".repeat(8191)}ж✔😀\n%41`;
-  expect(utf8(enc(s))).toBe(s);
+test("lines arrive where Buffer's toString() gives nothing", () => {
+  const { toString } = Buffer.prototype;
+  Buffer.prototype.toString = () => "";
+  let lines;
+  try {
+    lines = new Lines().push(enc(`${"x".repeat(8191)}ж✔😀\n\n%41\n`));
+  } finally {
+    Buffer.prototype.toString = toString;
+  }
+  expect(lines).toEqual([`${"x".repeat(8191)}ж✔😀`, "%41"]);
 });
