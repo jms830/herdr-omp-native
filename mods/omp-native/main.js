@@ -13,7 +13,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle, Textarea } from "gpui-base";
 import { hc, exec, run, theme, props, openOverlay, closeOverlay, appHome, home, focused, spaces, panes, terminals, readTextFile, writeTextFile, settings, checking, setShared, notify, playSound, window as appWindow, nextCommand, fonts } from "herdr";
-import { switchCandidate, switchView } from "./switch-view.js";
+import { switchCandidate, switchView, appHomeOn } from "./switch-view.js";
 import { hashText, svgSize, themedSvg } from "./svgpicture.js";
 import net from "net";
 import * as fs from "fs/promises";
@@ -159,8 +159,12 @@ export default class OmpNative extends View {
       if (!checking()) cx.spawn(async (cx) => {
         try {
           await cx.sleep(100); // Let the menu that opened this dialog finish closing.
-          const [bun] = await this.tools();
-          await switchView(p.switchTab, p.pane, bun, readPaneMap(), cx);
+          const tools = async (on) => {
+            const home = on ? await appHomeOn(on) : home_();
+            if (!home) throw new Error(`install omp-native on ${on} too, in ~/.config/herdr-app/mods/${MOD}`);
+            return { bun: (await this.tools(on))[0], home };
+          };
+          await switchView(p.switchTab, p.pane, tools, readPaneMap(), cx);
           closeOverlay(p.overlay);
         } catch (err) {
           this.switchError = String(err?.message ?? err);
@@ -351,9 +355,9 @@ export default class OmpNative extends View {
     this.on = on[0] ?? null;
     this.base = home_();
     if (!this.on) return;
-    const r = await exec("sh", ["-c", `h=\${HERDR_APP_HOME:-$HOME/.config/herdr-app}; [ -f "$h/mods/${MOD}/host.ts" ] && printf %s "$h"`], { on: this.on });
-    if (!r.stdout) throw new Error(`install omp-native on ${this.on} too, in ~/.config/herdr-app/mods/${MOD}`);
-    this.base = r.stdout;
+    const base = await appHomeOn(this.on);
+    if (!base) throw new Error(`install omp-native on ${this.on} too, in ~/.config/herdr-app/mods/${MOD}`);
+    this.base = base;
   }
 
   /** A terminal of this session's machine, as this app addresses it. */
@@ -408,8 +412,7 @@ export default class OmpNative extends View {
   /** Absolute paths of bun and omp: the app's PATH and ~/.bun/bin first (quick, any shell),
    *  then the person's interactive shell, where tools such as ~/.bun/bin often are only.
    *  The first answer is kept for the session of the app. */
-  async tools() {
-    const on = this.on;
+  async tools(on = this.on) {
     if (TOOLS.has(on ?? "")) return TOOLS.get(on ?? "");
     const names = ["bun", "omp"];
     const pick = (out) => {
@@ -435,7 +438,7 @@ export default class OmpNative extends View {
     const session = (await readTextFile(`${this.statePath}.session`, { on: this.on }).catch(() => null))?.trim() || this.resume;
     const [bun, omp] = await this.tools();
     if (this.launch?.owner) {
-      const r = await exec(bun, [`${home_()}/mods/${MOD}/handoff.ts`, "wait", this.launch.owner, this.launch.started], { timeout: 12000 });
+      const r = await exec(bun, [`${this.base}/mods/${MOD}/handoff.ts`, "wait", this.launch.owner, this.launch.started], { timeout: 12000, on: this.on });
       if (r.code !== 0) throw new Error(r.stderr.trim());
     }
     const name = `omp-native-${this.id}`.slice(0, 32);

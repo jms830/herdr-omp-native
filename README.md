@@ -93,8 +93,7 @@ No other network access; omp does what omp does.
 - Tern-only parts of omp: the browser tool's picture-in-picture block and Tern plugin
   blocks (omp's browser opens its own window with `browser.headless: false`), program
   stylesheets.
-- Switching a session on another machine between the native and terminal views, and machines
-  added with `hc machine add --via`.
+- Machines added with `hc machine add --via`.
 
 ## Development
 

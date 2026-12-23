@@ -1,5 +1,5 @@
 import { randomUUID } from "crypto";
-import { appHome, exec, hc, panes, run, spaces, terminals } from "herdr";
+import { exec, hc, panes, run, spaces, terminals } from "herdr";
 import { MOD } from "./panes.js";
 
 const activeSwitches = new Map();
@@ -9,27 +9,39 @@ async function terminal(address) {
   return r.code === 0 ? JSON.parse(r.stdout) : null;
 }
 
-async function handoff(bun, operation, pid, state, expected = []) {
-  const r = await exec(bun, [`${appHome()}/mods/${MOD}/handoff.ts`, operation, String(pid), state ?? "", ...expected], { timeout: 10000 });
+/** The app home of the Herdr on machine `on` ("" when it has no omp-native installed). */
+export async function appHomeOn(on) {
+  const r = await exec("sh", ["-c", `h=\${HERDR_APP_HOME:-$HOME/.config/herdr-app}; [ -f "$h/mods/${MOD}/host.ts" ] && printf %s "$h"`], { on, timeout: 10000 });
+  return r.stdout ?? "";
+}
+
+// `where` is { bun, home, on }: the machine the session runs on (null: this one), its bun
+// and its app home, because the handoff reads that machine's processes and files.
+async function handoff(where, operation, pid, state, expected = []) {
+  const r = await exec(where.bun, [`${where.home}/mods/${MOD}/handoff.ts`, operation, String(pid), state ?? "", ...expected],
+    { timeout: 10000, ...(where.on ? { on: where.on } : {}) });
   if (r.code !== 0) throw new Error(r.stderr.trim() || "Could not hand off the OMP session.");
   return JSON.parse(r.stdout);
 }
 
 export function switchCandidate(tab, pane, list = panes(), hosts = terminals()) {
-  if (!spaces().some(s => !s.machine && s.tabs.some(t => t.id === tab))) return null;
+  if (!spaces().some(s => s.tabs.some(t => t.id === tab))) return null;
   const matching = list.filter(p => p.tab === tab && (p.mod === MOD
     || (p.terminal && p.program?.key === "omp" && !hosts.some(t => t.address === p.terminal && t.labels?.[MOD]))));
   return pane ? matching.find(p => p.pane === pane) ?? null
     : matching.find(p => p.focused) ?? matching.find(p => p.mod === MOD) ?? (matching.length === 1 ? matching[0] : null);
 }
 
-export async function switchView(tab, pane, bun, paneMap, cx) {
+/** `tools` resolves a machine (null: this one) to { bun, home }. */
+export async function switchView(tab, pane, tools, paneMap, cx) {
   // A reload can cancel the task before its finally block runs.
   if ((activeSwitches.get(tab) ?? 0) > Date.now()) throw new Error("An OMP view switch is already running.");
   activeSwitches.set(tab, Date.now() + 25000);
   try {
     const space = spaces().find(s => s.tabs.some(t => t.id === tab));
-    if (!space || space.machine) throw new Error("Select a local OMP tab.");
+    if (!space) throw new Error("Select an OMP tab.");
+    const on = space.machine || null;
+    const at = a => (on && a ? `${on}/${a.split("/").pop()}` : a);
     const list = panes().filter(p => p.tab === tab);
     const hosts = terminals().filter(t => t.labels?.[MOD]);
     const previous = switchCandidate(tab, pane, list, hosts);
@@ -41,17 +53,19 @@ export async function switchView(tab, pane, bun, paneMap, cx) {
     const host = hosts.find(t => t.labels[MOD] === hostId) ?? (tabHosts.length === 1 ? tabHosts[0] : null);
     const id = host?.labels[MOD] ?? hostId;
     if (native && !id) throw new Error("Cannot identify the native OMP host for this pane.");
-    const current = await terminal(native ? host?.address ?? `omp-native-${id}`.slice(0, 32) : previous.terminal);
+    const current = await terminal(native ? at(host?.address ?? `omp-native-${id}`.slice(0, 32)) : previous.terminal);
     const pid = native ? current?.pid : current?.foreground?.pid;
     if (!pid || !["idle", "done"].includes(current.status?.state)) throw new Error("Wait for OMP to finish the current turn before switching.");
-    const state = native ? `${appHome()}/data/${MOD}/${id}.json` : null;
-    const { session, cwd, omp, args, env, pid: owner, started } = await handoff(bun, "inspect", pid, state);
-    const stop = () => handoff(bun, "stop", pid, state, [owner, started, session]);
+    const { bun, home } = await tools(on);
+    const where = { bun, home, on };
+    const state = native ? `${home}/data/${MOD}/${id}.json` : null;
+    const { session, cwd, omp, args, env, pid: owner, started } = await handoff(where, "inspect", pid, state);
+    const stop = () => handoff(where, "stop", pid, state, [owner, started, session]);
     run("tab.select", { id: tab });
 
     if (native) {
       await stop();
-      const r = await hc(["run", "--bg", "--json", "--no-parent", "--cwd", cwd,
+      const r = await hc(["run", "--bg", "--json", "--no-parent", ...(on ? ["--on", on] : []), "--cwd", cwd,
         "--label", `herdr.space=${space.id}`, "--label", `herdr.tab=${tab}`,
         "--", "sh", "-c", '"$@"; exec "${SHELL:-sh}" -i', "sh", "env", ...env, omp, ...args, "--resume", session]);
       if (r.code !== 0) throw new Error(`OMP stopped safely, but the terminal could not start: ${r.stderr.trim()}`);
