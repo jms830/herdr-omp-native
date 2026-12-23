@@ -55,6 +55,9 @@ const LOGO = `mods/${MOD}/logo.svg`;
 /** Tern's reader measure, and the composer's (measure − 144). */
 const COLUMN = 880;
 const DOCK_W = 736;
+/** One absolute path (Windows or POSIX) to an image file, as a clipboard holding a copied file reads. */
+const COPIED_IMAGE = /^(?:[A-Za-z]:[\\/]|\/)[^\r\n]+\.(?:png|jpe?g|gif|webp|bmp)$/i;
+
 /** Chords GPUI would use for focus traversal, sent to omp as the bytes a terminal sends. */
 const TAB_KEYS = [["tab", "omp_native_tab", "\t"], ["shift-tab", "omp_native_backtab", "\x1b[Z"]];
 /** Keys the composer's text area would take for itself that are omp's (send, stop, complete,
@@ -1156,7 +1159,11 @@ export default class OmpNative extends View {
    *  this clipboard's text as a terminal would; an image there goes the way Herdr sends one. */
   paste(plainText, cx) {
     const text = plainText || this.on ? cx.read_from_clipboard() : null;
-    if (text) this.send({ t: "in", data: pasteBytes(text) });
+    // A copied image file is its path on this clipboard, which omp on another machine cannot
+    // open: send the file, as a drop does.
+    if (text && !plainText && this.on && COPIED_IMAGE.test(text.trim())) {
+      this.drop([text.trim()]).catch(() => this.send({ t: "in", data: pasteBytes(text) }));
+    } else if (text) this.send({ t: "in", data: pasteBytes(text) });
     else if (!plainText && this.on) {
       // Herdr sends an image only to the focused terminal, and its path comes back through the
       // host; reclaimFocus() brings the keyboard back.
