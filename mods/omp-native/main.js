@@ -12,7 +12,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle, Textarea } from "gpui-base";
-import { hc, exec, run, theme, props, openOverlay, closeOverlay, appHome, home, focused, spaces, panes, terminals, machines, readTextFile, writeTextFile, settings, checking, setShared, notify, playSound, window as appWindow, nextCommand, fonts } from "herdr";
+import { hc, exec, run, theme, props, openOverlay, closeOverlay, appHome, home, focused, spaces, panes, terminals, readTextFile, writeTextFile, settings, checking, setShared, notify, playSound, window as appWindow, nextCommand, fonts } from "herdr";
 import { switchCandidate, switchView } from "./switch-view.js";
 import { hashText, svgSize, themedSvg } from "./svgpicture.js";
 import net from "net";
@@ -24,7 +24,7 @@ import { chordKey, keyBytes, pasteBytes } from "./keys.js";
 import { parseAnsi } from "./ansi.js";
 import { Renderer, withPalette } from "./render.js";
 import { isDark } from "./palette.js";
-import { MOD, resolvePane, strayHosts, liveMap } from "./panes.js";
+import { MOD, resolvePane, strayHosts, liveMap, machinesOf } from "./panes.js";
 import { drawPicker, drawPrefs } from "./sheets.js";
 import { Lines } from "./lines.js";
 import { MARGIN, MEASURE, MOUNT_AHEAD, guessOf, heightsOf, pageTarget, windowOf } from "./virtual.js";
@@ -330,12 +330,22 @@ export default class OmpNative extends View {
     return `${this.base}/data/${MOD}/${this.id}.json`;
   }
 
-  /** The session runs where its pane's space is; with other machines around, that is known once
-   *  the pane is. Its files are where a Herdr on that machine keeps them, so both find one host. */
+  /** The session runs where its pane's space is. Its files are where a Herdr on that machine
+   *  keeps them, so both find one host. */
   async locate(cx, stale) {
-    while (!this.pane && machines().length > 1 && !stale()) await cx.sleep(100);
-    const tab = panes().find((p) => p.pane === this.pane)?.tab;
-    this.on = spaces().find((s) => (s.tabs ?? []).some((x) => x.id === tab))?.machine ?? null;
+    let on = [];
+    // Its own pane is listed from its first draw on; before that another session's could pass
+    // for it. Panes on several machines could be it: known once it is shown. A view in no pane
+    // at all (3 s) is this machine's.
+    for (let none = 0; !stale() && none < 30;) {
+      if (this.size || readPaneMap()[this.id]) {
+        on = machinesOf(this.id, panes(), spaces(), readPaneMap());
+        if (on.length === 1) break;
+        if (!on.length) none++;
+      }
+      await cx.sleep(100);
+    }
+    this.on = on[0] ?? null;
     this.base = home_();
     if (!this.on) return;
     const r = await exec("sh", ["-c", `h=\${HERDR_APP_HOME:-$HOME/.config/herdr-app}; [ -f "$h/mods/${MOD}/host.ts" ] && printf %s "$h"`], { on: this.on });

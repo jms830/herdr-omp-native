@@ -32,6 +32,16 @@ export function resolvePane(id, panes, terminals, map, shownTab = null) {
   return one(terminals.find((t) => t.name === hostName(id))?.labels?.["herdr.tab"]) ?? one(shownTab) ?? (free.length === 1 ? free[0].pane : null);
 }
 
+/** The machines (null: this one) session `id` may be on: its pane's, or while that can't be
+ *  told, those of the omp-native panes no other session holds. */
+export function machinesOf(id, panes, spaces, map) {
+  const live = liveMap(map, panes);
+  const taken = new Set(Object.values(live));
+  const mine = panes.filter((p) => p.mod === MOD && (live[id] ? p.pane === live[id] : !taken.has(p.pane)));
+  const found = mine.map((p) => spaces.find((s) => (s.tabs ?? []).some((t) => t.id === p.tab))).filter(Boolean);
+  return [...new Set(found.map((s) => s.machine ?? null))];
+}
+
 /**
  * Host terminals to end: one in a tab with no omp-native pane left (its pane was closed
  * and it shows raw output), and one in no tab whose session no pane holds once it has

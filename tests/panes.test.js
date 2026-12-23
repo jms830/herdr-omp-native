@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { resolvePane, strayHosts } from "../mods/omp-native/panes.js";
+import { machinesOf, resolvePane, strayHosts } from "../mods/omp-native/panes.js";
 
 const view = (pane, tab) => ({ pane, tab, mod: "omp-native", terminal: null });
 const term = (pane, tab, terminal) => ({ pane, tab, terminal });
@@ -18,6 +18,18 @@ test("a copy finds its pane by its entry, then its host's tab, then the one pane
   const many = [view("pA", "tbA"), view("pB", "tbB"), view("pC", "tbC")];
   expect(resolvePane("n", many, [], {}, "tbC")).toBe("pC");
   expect(resolvePane("n", many, [], {})).toBe(null);
+});
+
+test("a session's machine is its pane's, or the only one its possible panes are on", () => {
+  const spaces = [{ machine: null, tabs: [{ id: "tbA" }, { id: "tbB" }] }, { machine: "far", tabs: [{ id: "far/tbA" }] }];
+  const near = [view("pA", "tbA"), view("pB", "tbB")];
+  const all = [...near, view("far/pA", "far/tbA")];
+  // Which of two panes here is its own can't be told, and needn't be.
+  expect(machinesOf("n", near, spaces, {})).toEqual([null]);
+  expect(machinesOf("n", all, spaces, {})).toEqual([null, "far"]);
+  expect(machinesOf("n", all, spaces, { n: "far/pA" })).toEqual(["far"]);
+  expect(machinesOf("n", all, spaces, { a: "pA", b: "pB" })).toEqual(["far"]);
+  expect(machinesOf("n", [], spaces, {})).toEqual([]);
 });
 
 test("a host whose view pane was closed is ended; at a quit (panes kept) nothing is", () => {
