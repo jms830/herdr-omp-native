@@ -7,7 +7,7 @@ const saved = { session: "/tmp/session with spaces.jsonl", cwd: "/tmp/work folde
   args: ["--profile", "work profile"], env: ["HOME=/tmp/home folder"], pid: "456", started: "123456789" };
 mock.module("herdr", () => ({
   appHome: () => "/tmp/herdr home",
-  spaces: () => [{ id: "space", machine: local ? null : "remote", tabs: [{ id: "tab" }] }],
+  spaces: () => [{ id: local ? "space" : "remote/space", machine: local ? null : "remote", tabs: [{ id: "tab" }] }],
   panes: () => model,
   terminals: () => hosts,
   exec: async (bin: string, argv: string[], opts: any) => {
@@ -19,7 +19,8 @@ mock.module("herdr", () => ({
   hc: async (argv: string[]) => {
     if (argv[0] === "get") { gets.push(argv[1]); return { code: 0, stdout: JSON.stringify({ pid: 123, foreground: { pid: 456 }, status: { state: status } }) }; }
     actions.push(argv);
-    model.push({ tab: "tab", pane: "new-terminal", terminal: "new-host", status: "idle" });
+    // A remote core answers with its own bare address; this app lists the terminal as "machine/address".
+    model.push({ tab: "tab", pane: "new-terminal", terminal: argv.includes("--on") ? "remote/new-host" : "new-host", status: "idle" });
     return { code: 0, stdout: JSON.stringify({ address: "new-host" }) };
   },
   run: (command: string, args: any) => {
@@ -85,6 +86,7 @@ test("remote native to TUI stops through the remote state file and starts the te
   expect(execCalls.every(c => c.opts.on === "remote")).toBe(true);
   const spawn = actions.find(a => a[0] === "run");
   expect(spawn.slice(spawn.indexOf("--on"), spawn.indexOf("--on") + 2)).toEqual(["--on", "remote"]);
+  expect(spawn.filter((_a: string, i: number) => spawn[i - 1] === "--label")).toEqual(["herdr.space=space", "herdr.tab=tab"]);
   expect(spawn.slice(spawn.indexOf("env"))).toEqual(["env", ...saved.env, saved.omp, ...saved.args, "--resume", saved.session]);
 });
 test("remote native host without a listed terminal is addressed with its machine", async () => {

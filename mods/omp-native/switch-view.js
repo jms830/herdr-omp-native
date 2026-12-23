@@ -41,7 +41,9 @@ export async function switchView(tab, pane, tools, paneMap, cx) {
     const space = spaces().find(s => s.tabs.some(t => t.id === tab));
     if (!space) throw new Error("Select an OMP tab.");
     const on = space.machine || null;
-    const at = a => (on && a ? `${on}/${a.split("/").pop()}` : a);
+    // A machine's own core names its terminals, spaces and tabs bare ("t4"); this app addresses them "machine/t4".
+    const bare = a => String(a).split("/").pop();
+    const at = a => (on && a ? `${on}/${bare(a)}` : a);
     const list = panes().filter(p => p.tab === tab);
     const hosts = terminals().filter(t => t.labels?.[MOD]);
     const previous = switchCandidate(tab, pane, list, hosts);
@@ -66,10 +68,10 @@ export async function switchView(tab, pane, tools, paneMap, cx) {
     if (native) {
       await stop();
       const r = await hc(["run", "--bg", "--json", "--no-parent", ...(on ? ["--on", on] : []), "--cwd", cwd,
-        "--label", `herdr.space=${space.id}`, "--label", `herdr.tab=${tab}`,
+        "--label", `herdr.space=${bare(space.id)}`, "--label", `herdr.tab=${bare(tab)}`,
         "--", "sh", "-c", '"$@"; exec "${SHELL:-sh}" -i', "sh", "env", ...env, omp, ...args, "--resume", session]);
       if (r.code !== 0) throw new Error(`OMP stopped safely, but the terminal could not start: ${r.stderr.trim()}`);
-      const address = JSON.parse(r.stdout).address;
+      const address = at(JSON.parse(r.stdout).address);
       await waitForPane(cx, tab, p => p.terminal === address && p.status != null);
     } else {
       const id = randomUUID().slice(0, 16);
