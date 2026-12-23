@@ -214,6 +214,8 @@ export default class OmpNative extends View {
     /** Extra omp arguments from the pane's props (`args`: ["--approval-mode", "always-ask"]). */
     this.ompArgs = Array.isArray(p.args) ? p.args.map(String) : [];
     this.launch = p.launch;
+    /** The terminal pane a switch is replacing: not one of the tab's other panes (adoptHost). */
+    this.replaces = p.replaces ?? null;
     this.surfaces = new Map(); // id → { id, mode, role, title, open, doc }
     this.blobs = new Map();
     this.title = "omp";
@@ -819,9 +821,18 @@ export default class OmpNative extends View {
     this.adopting = true;
     try {
       const local = (id) => String(id).split("/").pop();
-      await hc(["label", this.hostTerminal, `herdr.space=${local(space.id)}`, `herdr.tab=${local(mine.tab)}`]);
-      for (let i = 0; i < 20 && !panes().some((p) => p.terminal === this.hostTerminal); i++) await cx.sleep(150);
-      this.keepZoomed();
+      // In a tab with other panes the host would be one more column (zoom hides it only in a tab of just this view
+      // and the host). It goes under this view instead, folded to a sliver by height, as Flockbook's paired chat does.
+      if (panes().some((p) => p.tab === mine.tab && p.pane !== this.pane && p.pane !== this.replaces && p.terminal !== this.hostTerminal)) {
+        run("pane.focus", { pane: this.pane });
+        run("terminal.keep", { terminal: this.hostTerminal, place: "down" });
+        for (let i = 0; i < 20 && !panes().some((p) => p.terminal === this.hostTerminal); i++) await cx.sleep(150);
+        run("pane.resize", { pane: this.pane, direction: "down", px: 10000 });
+      } else {
+        await hc(["label", this.hostTerminal, `herdr.space=${local(space.id)}`, `herdr.tab=${local(mine.tab)}`]);
+        for (let i = 0; i < 20 && !panes().some((p) => p.terminal === this.hostTerminal); i++) await cx.sleep(150);
+        this.keepZoomed();
+      }
     } catch (e) {
       console.warn("omp-native: could not add the host to the tab", String(e));
     }

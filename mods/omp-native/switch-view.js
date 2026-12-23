@@ -66,17 +66,26 @@ export async function switchView(tab, pane, tools, paneMap, cx) {
     run("tab.select", { id: tab });
 
     if (native) {
+      // In a tab with other panes the terminal takes this view's place beside them: left to its labels it would be
+      // adopted as one more pane at the end of the tab. The view's own host, under it, goes when omp stops.
+      const split = list.some(p => p.pane !== previous.pane && !hosts.some(h => h.address === p.terminal));
       await stop();
       const r = await hc(["run", "--bg", "--json", "--no-parent", ...(on ? ["--on", on] : []), "--cwd", cwd,
-        "--label", `herdr.space=${bare(space.id)}`, "--label", `herdr.tab=${bare(tab)}`,
+        ...(split ? [] : ["--label", `herdr.space=${bare(space.id)}`, "--label", `herdr.tab=${bare(tab)}`]),
         "--", "sh", "-c", '"$@"; exec "${SHELL:-sh}" -i', "sh", "env", ...env, omp, ...args, "--resume", session]);
       if (r.code !== 0) throw new Error(`OMP stopped safely, but the terminal could not start: ${r.stderr.trim()}`);
       const address = at(JSON.parse(r.stdout).address);
+      if (split) {
+        // The app lists a terminal a moment after hc starts it; keeping one it does not know yet is refused.
+        for (let i = 0; i < 50 && !terminals().some(t => t.address === address); i++) await cx.sleep(100);
+        run("pane.focus", { pane: previous.pane });
+        run("terminal.keep", { terminal: address, place: "right" });
+      }
       await waitForPane(cx, tab, p => p.terminal === address && p.status != null);
     } else {
       const id = randomUUID().slice(0, 16);
       run("pane.split", { pane: previous.pane, direction: "right", mod: MOD,
-        props: { id, cwd, resume: session, args, launch: { omp, env, owner, started } } });
+        props: { id, cwd, resume: session, args, replaces: previous.pane, launch: { omp, env, owner, started } } });
       await waitForPane(cx, tab, p => p.mod === MOD && !list.some(old => old.pane === p.pane));
       await stop();
       await waitForPane(cx, tab, p => p.mod === MOD && !list.some(old => old.pane === p.pane)

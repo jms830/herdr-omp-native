@@ -21,6 +21,7 @@ mock.module("herdr", () => ({
     actions.push(argv);
     // A remote core answers with its own bare address; this app lists the terminal as "machine/address".
     model.push({ tab: "tab", pane: "new-terminal", terminal: argv.includes("--on") ? "remote/new-host" : "new-host", status: "idle" });
+    hosts.push({ address: argv.includes("--on") ? "remote/new-host" : "new-host", status: "idle" });
     return { code: 0, stdout: JSON.stringify({ address: "new-host" }) };
   },
   run: (command: string, args: any) => {
@@ -102,6 +103,31 @@ test("a machine without omp-native refuses before touching anything", async () =
   await expect(switchView("tab", "old", missing, { session: "old" }, { sleep: async () => {} })).rejects.toThrow("install omp-native");
   expect(executions).toEqual([]);
   expect(actions).toEqual([]);
+});
+test("native to TUI in a split tab puts the terminal in the view's place, not at the tab's end, then closes the view", async () => {
+  model = [{ tab: "tab", pane: "old", mod: "omp-native", focused: true }, { tab: "tab", pane: "other", terminal: "t-other", program: { key: "omp" } },
+    { tab: "tab", pane: "under", terminal: "host" }];
+  await invoke();
+  const spawn = actions.find(a => a[0] === "run");
+  expect(spawn).not.toContain("--label");
+  const keep = actions.findIndex(a => a[0] === "terminal.keep");
+  expect(actions[keep - 1]).toEqual(["pane.focus", { pane: "old" }]);
+  expect(actions[keep]).toEqual(["terminal.keep", { terminal: "new-host", place: "right" }]);
+  expect(actions.at(-1)).toEqual(["pane.close", { pane: "old" }]);
+  expect(actions.some(a => a[0] === "pane.close" && a[1].pane === "other")).toBe(false);
+});
+test("native to TUI alone in its tab still adopts the terminal by labels, with its host beside it", async () => {
+  model = [{ tab: "tab", pane: "old", mod: "omp-native", focused: true }, { tab: "tab", pane: "under", terminal: "host" }];
+  await invoke();
+  expect(actions.find(a => a[0] === "run")).toContain("--label");
+  expect(actions.some(a => a[0] === "terminal.keep")).toBe(false);
+});
+test("TUI to native in a split tab names the pane it replaces, and touches no other pane", async () => {
+  model = [{ tab: "tab", pane: "old", terminal: "tui", program: { key: "omp" }, focused: true }, { tab: "tab", pane: "other", terminal: "t-other", program: { key: "omp" } }];
+  hosts = [];
+  await invoke();
+  expect(actions.find(a => a[0] === "pane.split")[1]).toMatchObject({ pane: "old", direction: "right", props: { replaces: "old" } });
+  expect(actions.filter(a => a[0] === "pane.close")).toEqual([["pane.close", { pane: "old" }]]);
 });
 test("local switch passes no machine", async () => {
   await invoke();
