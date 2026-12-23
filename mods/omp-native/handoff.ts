@@ -1,5 +1,5 @@
 import { openSync, closeSync, readSync, readFileSync, statSync } from "node:fs";
-import { basename } from "node:path";
+import { basename, dirname } from "node:path";
 import { ProcessGone, processTable } from "./procinfo.ts";
 
 const [operation, targetPid, nativeState, expectedPid, expectedStart, expectedSession] = process.argv.slice(2);
@@ -64,6 +64,9 @@ try {
     }
     sessions.add(file.path);
   }
+  // omp keeps a session's advisor and subagent logs in a folder named like the session (<name>/__advisor.jsonl beside
+  // <name>.jsonl); those are the same session's, not other sessions.
+  for (const file of [...sessions]) if ([...sessions].some(other => other !== file && dirname(file) === other.slice(0, -".jsonl".length))) sessions.delete(file);
   if (sessions.size !== 1) throw new Error("Cannot identify a single saved OMP session. The current view was not closed.");
   const command = table.command(pid);
   const env = command.env.filter((s) => /^(HOME|OMP_PROFILE|PI_PROFILE|PI_CODING_AGENT_DIR)=/.test(s));

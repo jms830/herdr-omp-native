@@ -148,6 +148,17 @@ test("no writable session refuses", async () => {
   expect(alive(proc)).toBe(true);
 });
 
+test("a session's own advisor log, held open beside it, is not a second session", async () => {
+  const main = session();
+  const folder = main.slice(0, -".jsonl".length);
+  fs.mkdirSync(folder);
+  const advisor = path.join(folder, "__advisor.jsonl");
+  fs.writeFileSync(advisor, `${JSON.stringify({ type: "session", id: "advisor" })}\n`);
+  const { pid } = await spawnOmp({ opens: [[main, "a"], [advisor, "a"]] });
+  const r = await handoff("inspect", pid, "");
+  expect([r.code, r.json?.session]).toEqual([0, main]);
+});
+
 test("two writable sessions refuse, and stop does not signal either", async () => {
   const { pid, proc } = await spawnOmp({ opens: [[session("a"), "a"], [session("b"), "r+"]] });
   expect((await handoff("inspect", pid, "")).code).toBe(1);
