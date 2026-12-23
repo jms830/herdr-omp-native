@@ -301,8 +301,11 @@ function applyPassthrough() {
 
 if (process.stdin.isTTY) {
   process.stdin.setRawMode(true);
+  // Herdr sends a view elsewhere's clipboard image as a file and pastes its path here.
+  process.stdout.write("\x1b[?2004h");
   process.stdin.on("data", (d: Buffer) => {
-    if (passthrough) toPty(d.toString("utf8"));
+    const s = d.toString("utf8");
+    if (passthrough || s.startsWith("\x1b[200~")) toPty(s);
   });
   process.on("SIGWINCH", () => {
     if (passthrough) proc.terminal?.resize(process.stdout.columns || cols, process.stdout.rows || rows);

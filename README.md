@@ -24,6 +24,9 @@ herdr-app check ~/.config/herdr-app/mods/omp-native
 Needs `bun` and `omp` (19.4 or later) on your PATH, in `~/.bun/bin`, or on your
 interactive shell's PATH. [RECIPE.md](RECIPE.md) describes it for an agent to rebuild.
 
+For sessions in another machine's spaces, copy the mod to `~/.config/herdr-app/mods/` there
+too (that machine needs `bun` and `omp`, not a Herdr window), and update both together.
+
 ## Screenshots
 
 | | |
@@ -71,6 +74,8 @@ session's tab under the view (zoomed over it), so Herdr shows omp's status.
 - State lives in `~/.config/herdr-app/data/omp-native/`: one state file per session
   (port and token, readable only by you), the session file to resume, and the images omp
   sent (`blobs/`, pruned after 30 days unused).
+- In a space on another machine (one Herdr reaches with ssh), the host and omp run there and
+  the view connects through `ssh -L`, loopback at both ends, for as long as the host runs.
 
 ## What it runs
 
@@ -78,14 +83,18 @@ session's tab under the view (zoomed over it), so Herdr shows omp's status.
 - `hc` (Herdr's core CLI) to start the host terminal, label it and add it to the tab.
 - `ps` to check that a saved host is still this session's.
 - `sh -c 'command -v …'`, and if that fails your `$SHELL -ic`, once, to find bun and omp.
+- `ssh`, `base64` and `hc put` for a session on another machine: the connection, omp's
+  pictures, and files you drop.
 
-No network access of its own; omp does what omp does.
+No other network access; omp does what omp does.
 
 ## Not supported
 
 - Tern-only parts of omp: the browser tool's picture-in-picture block and Tern plugin
   blocks (omp's browser opens its own window with `browser.headless: false`), program
   stylesheets.
+- Switching a session on another machine between the native and terminal views, and machines
+  added with `hc machine add --via`.
 
 ## Development
 

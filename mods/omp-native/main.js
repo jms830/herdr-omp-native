@@ -12,10 +12,12 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle, Textarea } from "gpui-base";
-import { hc, exec, run, theme, props, openOverlay, closeOverlay, appHome, home, focused, spaces, panes, terminals, readTextFile, writeTextFile, settings, checking, setShared, notify, playSound, window as appWindow, nextCommand, fonts } from "herdr";
+import { hc, exec, run, theme, props, openOverlay, closeOverlay, appHome, home, focused, spaces, panes, terminals, machines, readTextFile, writeTextFile, settings, checking, setShared, notify, playSound, window as appWindow, nextCommand, fonts } from "herdr";
 import { switchCandidate, switchView } from "./switch-view.js";
 import { hashText, svgSize, themedSvg } from "./svgpicture.js";
 import net from "net";
+import * as fs from "fs/promises";
+import { tunnelArgs } from "./tunnel.js";
 import { fps_monitor } from "gpui-fps";
 import { TspDoc, plain } from "./doc.js";
 import { chordKey, keyBytes, pasteBytes } from "./keys.js";
@@ -41,8 +43,8 @@ const writePaneMap = (map) => {
   const text = JSON.stringify(map);
   if (localStorage.getItem("panes") !== text) localStorage.setItem("panes", text);
 };
-/** bun's and omp's paths, once found (tools()). */
-let TOOLS = null;
+/** bun's and omp's paths by machine ("" is this one), once found (tools()). */
+const TOOLS = new Map();
 /** The Tab chords go into Herdr's keymap once, not once per copy. */
 let KEYS_BOUND = false;
 /** When a copy last swept the pane map and stray hosts (shared by all copies). */
@@ -103,15 +105,15 @@ function openSession(cwd, resume, title = null) {
 
 /** This folder's five newest omp sessions: { path, title, at }. Read through the shell:
  *  omp's home may differ from the app's (the lab sets OMP_NATIVE_HOME). */
-async function recentSessions(cwd) {
-  const h = (await exec("sh", ["-c", 'printf %s "${OMP_NATIVE_HOME:-$HOME}"'])).stdout.replace(/\/+$/, "");
-  for (const dir of sessionDirs(`${h}/.omp/agent/sessions`, cwd, h)) {
-    const ls = await exec("sh", ["-c", 'ls -1 "$1" 2>/dev/null | grep "\\.jsonl$" | sort -r | head -5', "sh", dir]).catch(() => null);
+async function recentSessions(cwd, on) {
+  const h = (await exec("sh", ["-c", 'printf %s "${OMP_NATIVE_HOME:-$HOME}"'], { on })).stdout.replace(/\/+$/, "");
+  for (const dir of sessionDirs(`${h}/.omp/agent/sessions`, cwd || h, h)) {
+    const ls = await exec("sh", ["-c", 'ls -1 "$1" 2>/dev/null | grep "\\.jsonl$" | sort -r | head -5', "sh", dir], { on }).catch(() => null);
     const files = (ls?.stdout ?? "").split("\n").filter(Boolean);
     const out = [];
     for (const n of files) {
       const path = `${dir}/${n}`;
-      const head = await exec("head", ["-c", "4000", path]).then((r) => r.stdout).catch(() => "");
+      const head = await exec("head", ["-c", "4000", path], { on }).then((r) => r.stdout).catch(() => "");
       let title = "";
       for (const line of head.split("\n")) {
         try {
@@ -179,11 +181,13 @@ export default class OmpNative extends View {
     if (!p.id) {
       this.launcher = true;
       if (checking()) return;
-      const cwd = focused()?.cwd || spaces().find((s) => s.active)?.folder || home();
+      const space = spaces().find((s) => s.active);
+      const on = space?.machine ?? null;
+      const cwd = focused()?.cwd || space?.folder || (on ? "" : home());
       const candidate = switchCandidate(focused()?.tab, focused()?.pane);
       const switchTarget = candidate ? { tab: candidate.tab, pane: candidate.pane, native: candidate.mod === MOD } : null;
       cx.spawn(async () => {
-        const recent = await recentSessions(cwd).catch(() => []);
+        const recent = await recentSessions(cwd, on).catch(() => []);
         if (recent.length || switchTarget) {
           openOverlay({ mod: MOD, kind: "dialog", width: 520, height: 150 + Math.min(5, recent.length) * 46 + (switchTarget ? 46 : 0), props: { chooser: { cwd, recent, switchTarget } } });
         } else openSession(cwd, null);
@@ -192,7 +196,10 @@ export default class OmpNative extends View {
       return;
     }
     this.id = String(p.id);
-    this.cwd = p.cwd || home();
+    this.cwd = p.cwd || "";
+    /** The machine this pane's space is on (null: this one) and its app home (locate()). */
+    this.on = null;
+    this.base = home_();
     /** A session file to continue (the launcher's "continue" choice). */
     this.resume = typeof p.resume === "string" ? p.resume : null;
     /** The tab's name given at opening (a resumed session's title): still ours to rename. */
@@ -320,20 +327,65 @@ export default class OmpNative extends View {
   }
 
   get statePath() {
-    return `${dataDir()}/${this.id}.json`;
+    return `${this.base}/data/${MOD}/${this.id}.json`;
   }
 
-  /** Process `pid` runs host.ts with this session's state file (`ps` works on Linux and macOS). */
+  /** The session runs where its pane's space is; with other machines around, that is known once
+   *  the pane is. Its files are where a Herdr on that machine keeps them, so both find one host. */
+  async locate(cx, stale) {
+    while (!this.pane && machines().length > 1 && !stale()) await cx.sleep(100);
+    const tab = panes().find((p) => p.pane === this.pane)?.tab;
+    this.on = spaces().find((s) => (s.tabs ?? []).some((x) => x.id === tab))?.machine ?? null;
+    this.base = home_();
+    if (!this.on) return;
+    const r = await exec("sh", ["-c", `h=\${HERDR_APP_HOME:-$HOME/.config/herdr-app}; [ -f "$h/mods/${MOD}/host.ts" ] && printf %s "$h"`], { on: this.on });
+    if (!r.stdout) throw new Error(`install omp-native on ${this.on} too, in ~/.config/herdr-app/mods/${MOD}`);
+    this.base = r.stdout;
+  }
+
+  /** A terminal of this session's machine, as this app addresses it. */
+  address(terminal) {
+    return terminal && this.on ? `${this.on}/${terminal}` : terminal ?? null;
+  }
+
+  /** A socket to the host in `st`: its loopback port, through ssh when it is elsewhere. */
+  async dial(st, cx) {
+    if (!this.on) return net.connect("127.0.0.1", st.port);
+    const machine = JSON.parse((await hc(["machine", "ls", "--json"])).stdout).machines.find((m) => m.name === this.on);
+    const name = `omp-native-ssh-${this.id}`.slice(0, 32);
+    await hc(["kill", name]).catch(() => {});
+    let port;
+    // A port something already answers on would be sent the token.
+    for (let taken = true; taken;) {
+      port = 20000 + Math.floor(Math.random() * 40000);
+      taken = await net.connect("127.0.0.1", port).then((s) => { s.close(); return true; }, () => false);
+    }
+    const r = await hc(["run", "--bg", "--json", "--no-parent", "--rm", "--name", name, "--", "ssh", ...tunnelArgs(machine, port, st.port, st.pid)]);
+    if (r.code !== 0) throw new Error(r.stderr?.trim() || "could not start ssh");
+    for (let i = 0; i < 60; i++) {
+      await cx.sleep(250);
+      const sock = await net.connect("127.0.0.1", port).catch(() => null);
+      if ((await hc(["get", name, "--json"])).code !== 0) {
+        sock?.close();
+        break;
+      }
+      if (sock) return sock;
+    }
+    throw new Error(`ssh could not forward a port; see what this says: ssh ${machine.target}`);
+  }
+
+  /** Process `pid` runs host.ts with this session's state file (`ps` works on Linux and macOS).
+   *  Rejects when another machine can't be asked: a host taken for dead would be ended. */
   async hostAlive(pid) {
     if (!Number.isInteger(pid) || pid <= 0) return false;
-    const r = await exec("ps", ["-o", "args=", "-p", String(pid)]).catch(() => null);
+    const r = await exec("ps", ["-o", "args=", "-p", String(pid)], { on: this.on }).catch((e) => { if (this.on) throw e; return null; });
     const args = r?.stdout ?? "";
     return args.includes("host.ts") && args.includes(this.statePath);
   }
 
   async readJson(path) {
+    const t = await readTextFile(path, { on: this.on }).catch((e) => { if (this.on) throw e; return null; });
     try {
-      const t = await readTextFile(path);
       return t ? JSON.parse(t) : null;
     } catch {
       return null;
@@ -344,43 +396,46 @@ export default class OmpNative extends View {
    *  then the person's interactive shell, where tools such as ~/.bun/bin often are only.
    *  The first answer is kept for the session of the app. */
   async tools() {
-    if (TOOLS) return TOOLS;
+    const on = this.on;
+    if (TOOLS.has(on ?? "")) return TOOLS.get(on ?? "");
     const names = ["bun", "omp"];
     const pick = (out) => {
       const lines = (out ?? "").split("\n").map((l) => l.trim());
       return names.map((n) => lines.findLast((l) => l.startsWith("/") && l.endsWith(`/${n}`)) ?? null);
     };
-    const quick = await exec("sh", ["-c", 'for n in "$@"; do command -v "$n" || { [ -x "$HOME/.bun/bin/$n" ] && echo "$HOME/.bun/bin/$n"; }; done', "sh", ...names], { timeout: 5000 }).catch(() => null);
+    const quick = await exec("sh", ["-c", 'for n in "$@"; do command -v "$n" || { [ -x "$HOME/.bun/bin/$n" ] && echo "$HOME/.bun/bin/$n"; }; done', "sh", ...names], { on, timeout: 5000 }).catch(() => null);
     let found = pick(quick?.stdout);
     if (found.includes(null)) {
-      const r = await exec("sh", ["-c", `exec "\${SHELL:-sh}" -ic 'command -v ${names.join("; command -v ")}' </dev/null`], { timeout: 15000 }).catch(() => null);
+      const r = await exec("sh", ["-c", `exec "\${SHELL:-sh}" -ic 'command -v ${names.join("; command -v ")}' </dev/null`], { on, timeout: 15000 }).catch(() => null);
       const more = pick(r?.stdout);
       found = found.map((f, i) => f ?? more[i]);
     }
     const missing = names.filter((_n, i) => !found[i]);
-    if (missing.length) throw new Error(`${missing.join(" and ")} ${missing.length > 1 ? "are" : "is"} not on your PATH or your shell's`);
-    TOOLS = found;
+    if (missing.length) throw new Error(`${missing.join(" and ")} ${missing.length > 1 ? "are" : "is"} not on your PATH or your shell's${on ? ` on ${on}` : ""}`);
+    TOOLS.set(on ?? "", found);
     return found;
   }
 
   async startHost(cx) {
     this.phase = "starting";
     cx.notify();
-    const session = (await readTextFile(`${this.statePath}.session`).catch(() => null))?.trim() || this.resume;
+    const session = (await readTextFile(`${this.statePath}.session`, { on: this.on }).catch(() => null))?.trim() || this.resume;
     const [bun, omp] = await this.tools();
     if (this.launch?.owner) {
       const r = await exec(bun, [`${home_()}/mods/${MOD}/handoff.ts`, "wait", this.launch.owner, this.launch.started], { timeout: 12000 });
       if (r.code !== 0) throw new Error(r.stderr.trim());
     }
     const name = `omp-native-${this.id}`.slice(0, 32);
+    const host = this.address(name);
     // Only called once this session's host is gone: a terminal still under its name holds
     // an omp whose host was killed hard. End it, or two omps would write one session file.
-    if ((await hc(["get", name, "--json"]).catch(() => ({ code: 1 }))).code === 0) {
-      await hc(["kill", name]).catch(() => {});
-      for (let i = 0; i < 20 && (await hc(["get", name, "--json"]).catch(() => ({ code: 1 }))).code === 0; i++) await cx.sleep(150);
+    if ((await hc(["get", host, "--json"]).catch(() => ({ code: 1 }))).code === 0) {
+      await hc(["kill", host]).catch(() => {});
+      for (let i = 0; i < 20 && (await hc(["get", host, "--json"]).catch(() => ({ code: 1 }))).code === 0; i++) await cx.sleep(150);
     }
-    const args = ["run", "--bg", "--json", "--no-parent", "--rm", "--name", name, "--cwd", this.cwd, "--label", `omp-native=${this.id}`,
-      "--", bun, `${home_()}/mods/${MOD}/host.ts`, "--state", this.statePath, "--blobs", `${dataDir()}/blobs`, "--appHome", home_(),
+    const cwd = this.cwd || (this.on ? "" : home());
+    const args = ["run", "--bg", "--json", "--no-parent", "--rm", "--name", name, ...(this.on ? ["--on", this.on] : []), ...(cwd ? ["--cwd", cwd] : []), "--label", `omp-native=${this.id}`,
+      "--", bun, `${this.base}/mods/${MOD}/host.ts`, "--state", this.statePath, "--blobs", `${this.base}/data/${MOD}/blobs`, "--appHome", this.base,
       "--dark", isDark(theme().background) ? "1" : "0",
       ...(session ? ["--resume", session] : []), "--", ...(this.launch ? ["env", ...this.launch.env, this.launch.omp] : [omp]), ...this.ompArgs];
     const r = await hc(args);
@@ -390,7 +445,7 @@ export default class OmpNative extends View {
       const st = await this.readJson(this.statePath);
       if (st?.port) return st;
       // A host that died before writing its state is gone (--rm): stop waiting for it.
-      if (i % 8 === 7 && (await hc(["get", name, "--json"])).code !== 0) throw new Error("the omp host exited while starting");
+      if (i % 8 === 7 && (await hc(["get", host, "--json"])).code !== 0) throw new Error("the omp host exited while starting");
     }
     throw new Error("the omp host did not come up in 30 s");
   }
@@ -404,15 +459,18 @@ export default class OmpNative extends View {
     this.error = null;
     cx.notify();
     try {
+      await this.locate(cx, stale);
+      if (stale()) return;
       let st = await this.readJson(this.statePath);
       // A host killed hard leaves its state file; its port may be someone else's by now, and
       // they would get the token. Only connect while that pid still runs this session's host.
       if (st?.port && !(await this.hostAlive(st.pid))) st = null;
-      let sock = st?.port ? await net.connect("127.0.0.1", st.port).catch(() => null) : null;
+      // A failed ssh is an error, not a missing host: starting another would end the live one.
+      let sock = st?.port ? await this.dial(st, cx).catch((e) => { if (this.on) throw e; return null; }) : null;
       if (stale()) return sock?.close();
       if (!sock) {
         st = await this.startHost(cx);
-        sock = await net.connect("127.0.0.1", st.port);
+        sock = await this.dial(st, cx);
       }
       if (stale()) return sock.close();
       await sock.write(`${JSON.stringify({ t: "auth", token: st.token })}\n`);
@@ -463,6 +521,7 @@ export default class OmpNative extends View {
       this.phase = "lost";
     }
     if (stale()) return;
+    this.sock?.close(); // ssh waits for it
     this.sock = null;
     this.setPassthrough(false);
     cx.notify();
@@ -501,8 +560,8 @@ export default class OmpNative extends View {
         this.title = m.title ?? this.title;
         this.status = m.status ?? "";
         this.grid = m.grid ?? "";
-        this.setPassthrough(!!m.passthrough, m.terminal);
-        this.hostTerminal = m.terminal ?? null;
+        this.hostTerminal = this.address(m.terminal);
+        this.setPassthrough(!!m.passthrough, this.hostTerminal);
         cx.spawn(async (cx) => this.adoptHost(cx));
         this.kitty = m.kitty ?? 0;
         this.ompTheme = m.ompTheme ?? null;
@@ -552,7 +611,7 @@ export default class OmpNative extends View {
         this.kitty = m.kitty ?? 0;
         return;
       case "passthrough":
-        this.setPassthrough(m.on, m.terminal);
+        this.setPassthrough(m.on, this.address(m.terminal));
         return;
       case "exit":
         this.setPassthrough(false);
@@ -713,7 +772,9 @@ export default class OmpNative extends View {
     SWEPT = Date.now();
     const all = panes();
     writePaneMap(liveMap(readPaneMap(), all));
-    for (const address of strayHosts(all, terminals().filter((t) => !String(t.address).includes("/")), readPaneMap(), STRAYS, Date.now())) {
+    // On another machine only a host in a tab is judged: a Herdr there may hold the rest.
+    const hosts = terminals().filter((t) => !String(t.address).includes("/") || all.some((p) => p.terminal === t.address));
+    for (const address of strayHosts(all, hosts, readPaneMap(), STRAYS, Date.now())) {
       hc(["kill", address]).catch(() => {});
     }
   }
@@ -738,7 +799,7 @@ export default class OmpNative extends View {
     if (!mine) return;
     if (panes().some((p) => p.terminal === this.hostTerminal)) return;
     const space = spaces().find((s) => (s.tabs ?? []).some((t) => t.id === mine.tab));
-    if (!space || space.machine) return; // the host runs here; a remote space's tab can't adopt it
+    if (!space || (space.machine ?? null) !== this.on) return;
     this.adopting = true;
     try {
       const local = (id) => String(id).split("/").pop();
@@ -1007,6 +1068,7 @@ export default class OmpNative extends View {
 
   async close() {
     if (this.ptWindow) closeOverlay(this.ptWindow);
+    this.sock?.close();
     // Nothing more: close() also runs when Herdr quits, and omp should go on like a
     // terminal program does. A closed tab closes the host's terminal with it; a host left
     // without its pane is ended by another copy's sweep().
@@ -1053,11 +1115,7 @@ export default class OmpNative extends View {
       return;
     }
     if (m.control && !m.alt && key === "v") {
-      // Ctrl+V is omp's own smart paste: it reads this machine's clipboard itself (an image
-      // attaches, text pastes). Ctrl+Shift+V pastes the clipboard's text as a terminal would.
-      const text = m.shift ? cx.read_from_clipboard() : null;
-      if (m.shift && !text) return;
-      this.send({ t: "in", data: m.shift ? pasteBytes(text) : "\x16" });
+      this.paste(m.shift, cx);
       cx.stop_propagation();
       return;
     }
@@ -1081,6 +1139,55 @@ export default class OmpNative extends View {
     this.send({ t: "in", data: bytes });
     if (this.perf && !this.perf.keyAt) this.perf.keyAt = Date.now();
     cx.stop_propagation();
+  }
+
+  /** Ctrl+V is omp's own smart paste: it reads its machine's clipboard itself (an image
+   *  attaches, text pastes). Ctrl+Shift+V, and Ctrl+V to a session on another machine, paste
+   *  this clipboard's text as a terminal would; an image there goes the way Herdr sends one. */
+  paste(plainText, cx) {
+    const text = plainText || this.on ? cx.read_from_clipboard() : null;
+    if (text) this.send({ t: "in", data: pasteBytes(text) });
+    else if (!plainText && this.on) {
+      // Herdr sends an image only to the focused terminal, and its path comes back through the
+      // host; reclaimFocus() brings the keyboard back.
+      run("pane.focus", { terminal: this.hostTerminal });
+      run("terminal.paste_image");
+    } else if (!plainText) this.send({ t: "in", data: "\x16" });
+  }
+
+  /** Files dropped from outside go to omp as their paths, pasted as a terminal does (omp
+   *  attaches an image path it is given); copied first to a session's other machine. */
+  async drop(paths) {
+    const quote = (p) => (/[\s'"\\]/.test(p) ? `'${p.replace(/'/g, "'\\''")}'` : p);
+    if (this.on) paths = await Promise.all(paths.map(async (p) => {
+      const r = await hc(["put", "--json", this.hostTerminal, p]);
+      if (r.code !== 0) throw new Error(r.stderr.trim());
+      return JSON.parse(r.stdout).path;
+    }));
+    this.send({ t: "in", data: pasteBytes(paths.map(quote).join(" ")) });
+  }
+
+  /** A blob's file for image(), or null: one on another machine is copied here first. */
+  blobFile(id) {
+    const path = this.blobs.get(id) ?? null;
+    const name = this.on && path ? /[^/]+$/.exec(path)?.[0] : null;
+    if (!name) return path;
+    if (!/^[0-9a-f]{64}\.\w+$/.test(name)) return null;
+    this.copies ??= new Map();
+    if (!this.copies.has(name)) {
+      this.copies.set(name, null);
+      const from = path.startsWith("/") ? path : `${this.base}/${path}`;
+      const dir = `${dataDir()}/blobs`;
+      // shortcut: exec's 8 MiB output caps a picture at about 6 MB; send blobs over the socket if that matters.
+      exec("sh", ["-c", 'base64 < "$1"', "sh", from], { on: this.on }).then(async (r) => {
+        if (r.code !== 0) throw new Error(r.stderr.trim());
+        await fs.mkdir(dir, { recursive: true });
+        await fs.writeFile(`${dir}/${name}`, Buffer.from(r.stdout.replace(/\s+/g, ""), "base64"));
+        this.copies.set(name, `data/${MOD}/blobs/${name}`);
+        this.themeKey = null; // redraws the retained entries on the next tick
+      }).catch((e) => console.warn("omp-native: could not copy a picture", String(e?.message ?? e)));
+    }
+    return this.copies.get(name);
   }
 
   dropEntries() {
@@ -1247,7 +1354,7 @@ export default class OmpNative extends View {
       },
       toggle: (id, value, base, cx) => { view.folds.set(id, { value, base }); cx?.notify(); },
       closeToast: (n, cx) => { view.closedToasts.add(`${n.id}\u0000${n.p.text ?? ""}`); cx?.notify(); },
-      blob: (id) => view.blobs.get(id) ?? null,
+      blob: (id) => view.blobFile(id),
       blobSize: (id) => view.blobSizes?.get(id) ?? null,
       logo: (size) => view.logo(size),
       focusView: () => view.takeKeyboard(),
@@ -1338,12 +1445,9 @@ export default class OmpNative extends View {
       .on_mouse_move((e) => { const z = Number(settings().zoom) || 1; this.pointer = { x: e.local_position.x / z, y: e.local_position.y / z }; })
       // A new width refits pictures in retained entries: the timer redraws them all once.
       .on_size_change((size, cx) => { if (this.size?.width !== size.width) { this.themeKey = null; this.heights.clear(); } this.size = size; this.sendSize(); cx.notify(); })
-      // Files dropped from outside go to omp as their paths, pasted as a terminal does
-      // (omp attaches an image path it is given).
       .on_drop((e, cx) => {
         if (this.phase !== "live" || !e.paths?.length) return;
-        const quote = (p) => (/[\s'"\\]/.test(p) ? `'${p.replace(/'/g, "'\\''")}'` : p);
-        this.send({ t: "in", data: pasteBytes(e.paths.map(quote).join(" ")) });
+        this.drop(e.paths).catch((err) => notify({ title: "Could not send the files", body: String(err?.message ?? err), level: "warning" }));
         this.takeKeyboard();
         cx.stop_propagation();
       });
@@ -1356,6 +1460,7 @@ export default class OmpNative extends View {
         cx.stop_propagation();
         if (this.phase !== "live") return;
         if (bytes == null) return void this.pageTranscript(action === "omp_native_pageup", cx);
+        if (action === "omp_native_paste") return void this.paste(false, cx);
         // Esc in omp's kitty mode is CSI 27 u, as the key handler sends it.
         this.send({ t: "in", data: action === "omp_native_escape" ? keyBytes({ key: "escape", modifiers: {} }, this.kitty) : bytes });
         // Enter sends the draft (unless it picks a completion): typing on starts the next one,
