@@ -1,4 +1,4 @@
-import { openSync, closeSync, readSync, readFileSync, statSync } from "node:fs";
+import { existsSync, openSync, closeSync, readSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname } from "node:path";
 import { ProcessGone, processTable } from "./procinfo.ts";
 
@@ -18,11 +18,15 @@ function sessionHeader(file: string) {
   }
 }
 
+// A bun upgrade renames the running binary to omp.<ms>.<pid>.<n>.bak and unlinks it, and Linux then reports that path with
+// " (deleted)". The process is still omp, and the path to start it again is the one it was installed at.
+const installed = (exe: string) => exe.replace(/ \(deleted\)$/, "").replace(/\.\d+\.\d+\.\d+\.bak$/, "");
+
 try {
   const table = processTable();
   const isOmp = (pid: number) => {
     const exe = table.exe(pid);
-    return exe !== null && basename(exe) === "omp";
+    return exe !== null && basename(installed(exe)) === "omp";
   };
   if (operation === "wait") {
     if (!targetPid || !/^[1-9]\d*$/.test(targetPid) || !nativeState || !/^\d+$/.test(nativeState)) throw new Error("Invalid previous OMP process.");
@@ -50,8 +54,10 @@ try {
     pid = omps[0]!;
   }
   const ident = table.identity(pid);
-  const omp = table.exe(pid);
+  const exe = table.exe(pid);
+  const omp = exe && installed(exe);
   if (!ident || !omp || basename(omp) !== "omp") throw new Error("The pane is no longer running OMP.");
+  if (!existsSync(omp)) throw new Error(`OMP is no longer installed at ${omp}. The current view was not closed.`);
   const started = ident.started;
   const sessions = new Set<string>();
   for (const file of table.openFiles(pid, path => path.endsWith(".jsonl"))) {

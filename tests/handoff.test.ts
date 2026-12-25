@@ -128,6 +128,20 @@ test("inspect reports the one writable session, cwd, exact flags and only allowl
   expect([...r.json.env].sort()).toEqual(["HOME=/home/some one", "OMP_PROFILE=work=prod", "PI_CODING_AGENT_DIR=/agent dir/ü", "PI_PROFILE="]);
 });
 
+test("an omp whose binary an upgrade replaced while it ran is still omp, resumed from the installed path", async () => {
+  const file = session();
+  const { pid } = await spawnOmp({ opens: [[file, "a"]] });
+  const bak = `${fixtureOmp}.1798191158964.1490485.0.bak`;
+  fs.renameSync(fixtureOmp, bak);
+  fs.copyFileSync(process.execPath, fixtureOmp);
+  fs.chmodSync(fixtureOmp, 0o755);
+  fs.rmSync(bak);
+  const r = await handoff("inspect", pid, "");
+  expect(r.stderr).toBe("");
+  expect(r.json.omp).toBe(fixtureOmp);
+  expect(r.json.session).toBe(file);
+});
+
 test("a read-only session, a non-session .jsonl and non-jsonl files are ignored beside the writable session", async () => {
   const live = session();
   const readOnly = session();
