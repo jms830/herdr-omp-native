@@ -13,7 +13,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle, Textarea } from "gpui-base";
 import { hc, exec, run, theme, props, openOverlay, closeOverlay, appHome, home, focused, spaces, panes, terminals, readTextFile, writeTextFile, settings, checking, setShared, notify, playSound, window as appWindow, nextCommand, fonts } from "herdr";
-import { switchCandidate, switchView, appHomeOn } from "./switch-view.js";
+import { switchCandidate, switchView, appHomeOn, execWhenFree } from "./switch-view.js";
 import { hashText, svgSize, themedSvg } from "./svgpicture.js";
 import net from "net";
 import * as fs from "fs/promises";
@@ -440,7 +440,7 @@ export default class OmpNative extends View {
     const session = (await readTextFile(`${this.statePath}.session`, { on: this.on }).catch(() => null))?.trim() || this.resume;
     const [bun, omp] = await this.tools();
     if (this.launch?.owner) {
-      const r = await exec(bun, [`${this.base}/mods/${MOD}/handoff.ts`, "wait", this.launch.owner, this.launch.started], { timeout: 12000, on: this.on });
+      const r = await execWhenFree(cx, bun, [`${this.base}/mods/${MOD}/handoff.ts`, "wait", this.launch.owner, this.launch.started], { timeout: 12000, on: this.on });
       if (r.code !== 0) throw new Error(r.stderr.trim());
     }
     const name = `omp-native-${this.id}`.slice(0, 32);

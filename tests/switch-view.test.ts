@@ -1,7 +1,7 @@
 import { beforeEach, expect, mock, test } from "bun:test";
 
 let model: any[], hosts: any[], local: boolean, status: string;
-let fail: string | null;
+let fail: string | null, busy = 0;
 let actions: any[], executions: any[], execCalls: any[], gets: string[];
 const saved = { session: "/tmp/session with spaces.jsonl", cwd: "/tmp/work folder", omp: "/tmp/bin/omp",
   args: ["--profile", "work profile"], env: ["HOME=/tmp/home folder"], pid: "456", started: "123456789" };
@@ -11,6 +11,7 @@ mock.module("herdr", () => ({
   panes: () => model,
   terminals: () => hosts,
   exec: async (bin: string, argv: string[], opts: any) => {
+    if (busy-- > 0) throw new Error("`herdr.exec`: 16 execs are running already");
     executions.push(argv);
     execCalls.push({ bin, argv, opts });
     return argv[1] === fail ? { code: 1, stderr: "handoff refused" }
@@ -138,6 +139,17 @@ for (const operation of ["inspect", "stop"]) test(`${operation} refusal never re
   fail = operation;
   await expect(invoke()).rejects.toThrow("handoff refused");
   expect(actions.some(a => ["run", "pane.close", "pane.split"].includes(a[0]))).toBe(false);
+});
+test("a core with every exec slot taken is asked again, and each handoff step still runs once", async () => {
+  busy = 3;
+  await invoke();
+  expect(executions.map(a => a[1])).toEqual(["inspect", "stop"]);
+});
+test("a core that stays full fails before omp is stopped", async () => {
+  busy = 1000;
+  await expect(invoke()).rejects.toThrow("16 execs are running already");
+  expect(executions).toEqual([]);
+  busy = 0;
 });
 test("candidate excludes host terminals, other tabs and ambiguous unfocused TUI panes", () => {
   model = [{ tab: "tab", pane: "a", terminal: "a", program: { key: "omp" } },

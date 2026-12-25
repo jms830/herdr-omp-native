@@ -15,10 +15,22 @@ export async function appHomeOn(on) {
   return r.stdout ?? "";
 }
 
+/** The core runs 16 execs at once for every mod together and refuses the next; a refused one never ran, so ask again. */
+export async function execWhenFree(cx, ...call) {
+  for (let i = 0; ; i++) {
+    try {
+      return await exec(...call);
+    } catch (e) {
+      if (i >= 20 || !/execs are running already/.test(String(e?.message ?? e))) throw e;
+      await cx.sleep(250);
+    }
+  }
+}
+
 // `where` is { bun, home, on }: the machine the session runs on (null: this one), its bun
 // and its app home, because the handoff reads that machine's processes and files.
-async function handoff(where, operation, pid, state, expected = []) {
-  const r = await exec(where.bun, [`${where.home}/mods/${MOD}/handoff.ts`, operation, String(pid), state ?? "", ...expected],
+async function handoff(cx, where, operation, pid, state, expected = []) {
+  const r = await execWhenFree(cx, where.bun, [`${where.home}/mods/${MOD}/handoff.ts`, operation, String(pid), state ?? "", ...expected],
     { timeout: 10000, ...(where.on ? { on: where.on } : {}) });
   if (r.code !== 0) throw new Error(r.stderr.trim() || "Could not hand off the OMP session.");
   return JSON.parse(r.stdout);
@@ -61,8 +73,8 @@ export async function switchView(tab, pane, tools, paneMap, cx) {
     const { bun, home } = await tools(on);
     const where = { bun, home, on };
     const state = native ? `${home}/data/${MOD}/${id}.json` : null;
-    const { session, cwd, omp, args, env, pid: owner, started } = await handoff(where, "inspect", pid, state);
-    const stop = () => handoff(where, "stop", pid, state, [owner, started, session]);
+    const { session, cwd, omp, args, env, pid: owner, started } = await handoff(cx, where, "inspect", pid, state);
+    const stop = () => handoff(cx, where, "stop", pid, state, [owner, started, session]);
     run("tab.select", { id: tab });
 
     if (native) {
