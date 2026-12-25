@@ -108,15 +108,15 @@ function openSession(cwd, resume, title = null) {
 
 /** This folder's five newest omp sessions: { path, title, at }. Read through the shell:
  *  omp's home may differ from the app's (the lab sets OMP_NATIVE_HOME). */
-async function recentSessions(cwd, on) {
-  const h = (await exec("sh", ["-c", 'printf %s "${OMP_NATIVE_HOME:-$HOME}"'], { on })).stdout.replace(/\/+$/, "");
+async function recentSessions(cx, cwd, on) {
+  const h = (await execWhenFree(cx, "sh", ["-c", 'printf %s "${OMP_NATIVE_HOME:-$HOME}"'], { on })).stdout.replace(/\/+$/, "");
   for (const dir of sessionDirs(`${h}/.omp/agent/sessions`, cwd || h, h)) {
-    const ls = await exec("sh", ["-c", 'ls -1 "$1" 2>/dev/null | grep "\\.jsonl$" | sort -r | head -5', "sh", dir], { on }).catch(() => null);
+    const ls = await execWhenFree(cx, "sh", ["-c", 'ls -1 "$1" 2>/dev/null | grep "\\.jsonl$" | sort -r | head -5', "sh", dir], { on }).catch(() => null);
     const files = (ls?.stdout ?? "").split("\n").filter(Boolean);
     const out = [];
     for (const n of files) {
       const path = `${dir}/${n}`;
-      const head = await exec("head", ["-c", "4000", path], { on }).then((r) => r.stdout).catch(() => "");
+      const head = await execWhenFree(cx, "head", ["-c", "4000", path], { on }).then((r) => r.stdout).catch(() => "");
       let title = "";
       for (const line of head.split("\n")) {
         try {
@@ -160,9 +160,9 @@ export default class OmpNative extends View {
         try {
           await cx.sleep(100); // Let the menu that opened this dialog finish closing.
           const tools = async (on) => {
-            const home = on ? await appHomeOn(on) : home_();
+            const home = on ? await appHomeOn(cx, on) : home_();
             if (!home) throw new Error(`install omp-native on ${on} too, in ~/.config/herdr-app/mods/${MOD}`);
-            return { bun: (await this.tools(on))[0], home };
+            return { bun: (await this.tools(cx, on))[0], home };
           };
           await switchView(p.switchTab, p.pane, tools, readPaneMap(), cx);
           closeOverlay(p.overlay);
@@ -193,8 +193,8 @@ export default class OmpNative extends View {
       const cwd = focused()?.cwd || space?.folder || (on ? "" : home());
       const candidate = switchCandidate(focused()?.tab, focused()?.pane);
       const switchTarget = candidate ? { tab: candidate.tab, pane: candidate.pane, native: candidate.mod === MOD } : null;
-      cx.spawn(async () => {
-        const recent = await recentSessions(cwd, on).catch(() => []);
+      cx.spawn(async (cx) => {
+        const recent = await recentSessions(cx, cwd, on).catch(() => []);
         if (recent.length || switchTarget) {
           openOverlay({ mod: MOD, kind: "dialog", width: 520, height: 150 + Math.min(5, recent.length) * 46 + (switchTarget ? 46 : 0), props: { chooser: { cwd, recent, switchTarget } } });
         } else openSession(cwd, null);
@@ -357,7 +357,7 @@ export default class OmpNative extends View {
     this.on = on[0] ?? null;
     this.base = home_();
     if (!this.on) return;
-    const base = await appHomeOn(this.on);
+    const base = await appHomeOn(cx, this.on);
     if (!base) throw new Error(`install omp-native on ${this.on} too, in ~/.config/herdr-app/mods/${MOD}`);
     this.base = base;
   }
@@ -395,9 +395,9 @@ export default class OmpNative extends View {
 
   /** Process `pid` runs host.ts with this session's state file (`ps` works on Linux and macOS).
    *  Rejects when another machine can't be asked: a host taken for dead would be ended. */
-  async hostAlive(pid) {
+  async hostAlive(cx, pid) {
     if (!Number.isInteger(pid) || pid <= 0) return false;
-    const r = await exec("ps", ["-o", "args=", "-p", String(pid)], { on: this.on }).catch((e) => { if (this.on) throw e; return null; });
+    const r = await execWhenFree(cx, "ps", ["-o", "args=", "-p", String(pid)], { on: this.on }).catch((e) => { if (this.on) throw e; return null; });
     const args = r?.stdout ?? "";
     return args.includes("host.ts") && args.includes(this.statePath);
   }
@@ -414,17 +414,17 @@ export default class OmpNative extends View {
   /** Absolute paths of bun and omp: the app's PATH and ~/.bun/bin first (quick, any shell),
    *  then the person's interactive shell, where tools such as ~/.bun/bin often are only.
    *  The first answer is kept for the session of the app. */
-  async tools(on = this.on) {
+  async tools(cx, on = this.on) {
     if (TOOLS.has(on ?? "")) return TOOLS.get(on ?? "");
     const names = ["bun", "omp"];
     const pick = (out) => {
       const lines = (out ?? "").split("\n").map((l) => l.trim());
       return names.map((n) => lines.findLast((l) => l.startsWith("/") && l.endsWith(`/${n}`)) ?? null);
     };
-    const quick = await exec("sh", ["-c", 'for n in "$@"; do command -v "$n" || { [ -x "$HOME/.bun/bin/$n" ] && echo "$HOME/.bun/bin/$n"; }; done', "sh", ...names], { on, timeout: 5000 }).catch(() => null);
+    const quick = await execWhenFree(cx, "sh", ["-c", 'for n in "$@"; do command -v "$n" || { [ -x "$HOME/.bun/bin/$n" ] && echo "$HOME/.bun/bin/$n"; }; done', "sh", ...names], { on, timeout: 5000 }).catch(() => null);
     let found = pick(quick?.stdout);
     if (found.includes(null)) {
-      const r = await exec("sh", ["-c", `exec "\${SHELL:-sh}" -ic 'command -v ${names.join("; command -v ")}' </dev/null`], { on, timeout: 15000 }).catch(() => null);
+      const r = await execWhenFree(cx, "sh", ["-c", `exec "\${SHELL:-sh}" -ic 'command -v ${names.join("; command -v ")}' </dev/null`], { on, timeout: 15000 }).catch(() => null);
       const more = pick(r?.stdout);
       found = found.map((f, i) => f ?? more[i]);
     }
@@ -438,7 +438,7 @@ export default class OmpNative extends View {
     this.phase = "starting";
     cx.notify();
     const session = (await readTextFile(`${this.statePath}.session`, { on: this.on }).catch(() => null))?.trim() || this.resume;
-    const [bun, omp] = await this.tools();
+    const [bun, omp] = await this.tools(cx);
     if (this.launch?.owner) {
       const r = await execWhenFree(cx, bun, [`${this.base}/mods/${MOD}/handoff.ts`, "wait", this.launch.owner, this.launch.started], { timeout: 12000, on: this.on });
       if (r.code !== 0) throw new Error(r.stderr.trim());
@@ -482,7 +482,7 @@ export default class OmpNative extends View {
       let st = await this.readJson(this.statePath);
       // A host killed hard leaves its state file; its port may be someone else's by now, and
       // they would get the token. Only connect while that pid still runs this session's host.
-      if (st?.port && !(await this.hostAlive(st.pid))) st = null;
+      if (st?.port && !(await this.hostAlive(cx, st.pid))) st = null;
       // A failed ssh is an error, not a missing host: starting another would end the live one.
       let sock = st?.port ? await this.dial(st, cx).catch((e) => { if (this.on) throw e; return null; }) : null;
       if (stale()) return sock?.close();

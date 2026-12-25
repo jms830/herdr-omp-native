@@ -10,8 +10,8 @@ async function terminal(address) {
 }
 
 /** The app home of the Herdr on machine `on` ("" when it has no omp-native installed). */
-export async function appHomeOn(on) {
-  const r = await exec("sh", ["-c", `h=\${HERDR_APP_HOME:-$HOME/.config/herdr-app}; [ -f "$h/mods/${MOD}/host.ts" ] && printf %s "$h"`], { on, timeout: 10000 });
+export async function appHomeOn(cx, on) {
+  const r = await execWhenFree(cx, "sh", ["-c", `h=\${HERDR_APP_HOME:-$HOME/.config/herdr-app}; [ -f "$h/mods/${MOD}/host.ts" ] && printf %s "$h"`], { on, timeout: 10000 });
   return r.stdout ?? "";
 }
 
